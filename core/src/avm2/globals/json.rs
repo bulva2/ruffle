@@ -9,13 +9,33 @@ use crate::avm2::globals::array::ArrayIter;
 use crate::avm2::object::{ArrayObject, FunctionObject, Object, ScriptObject, TObject};
 use crate::avm2::parameters::ParametersExt;
 use crate::avm2::value::Value;
-use crate::ecma_conversions::f64_to_wrapping_i32;
 use crate::string::{AvmString, Units};
 use ruffle_macros::istr;
 use serde::Serialize;
 use serde_json::{Map as JsonObject, Value as JsonValue};
 use std::borrow::Cow;
 use std::ops::Deref;
+
+fn avm2_number_to_json_number(number: f64) -> JsonValue {
+    if number.is_finite() {
+        // Can we store it as i64?
+        let test_int = number as i64;
+        if (test_int as f64).to_bits() == number.to_bits() {
+            return JsonValue::from(test_int);
+        }
+
+        // Okayy what about u64?
+        if number >= 0.0 {
+            let int = number as u64;
+            if (int as f64).to_bits() == number.to_bits() {
+                return JsonValue::from(int);
+            }
+        }
+    }
+
+    // f64 it is
+    JsonValue::from(number)
+}
 
 fn deserialize_json_inner<'gc>(
     activation: &mut Activation<'_, 'gc>,
@@ -27,11 +47,18 @@ fn deserialize_json_inner<'gc>(
         JsonValue::String(s) => AvmString::new_utf8(activation.gc(), s).into(),
         JsonValue::Bool(b) => b.into(),
         JsonValue::Number(number) => {
-            let number = number.as_f64().unwrap();
-            if number.fract() == 0.0 {
-                f64_to_wrapping_i32(number).into()
+            // Check if the number is truly f64 and not just a big integer
+            if let Some(i) = number.as_i64() {
+                if let Ok(i) = i32::try_from(i) {
+                    Value::Integer(i)
+                } else {
+                    Value::Number(i as f64)
+                }
+            } else if let Some(u) = number.as_u64() {
+                Value::Number(u as f64)
             } else {
-                number.into()
+                let f = number.as_f64().unwrap();
+                Value::Number(f)
             }
         }
         JsonValue::Object(js_obj) => {
@@ -234,7 +261,7 @@ impl<'gc> AvmSerializer<'gc> {
             Value::Null => JsonValue::Null,
             Value::Undefined => JsonValue::Null,
             Value::Integer(i) => JsonValue::from(i),
-            Value::Number(n) => JsonValue::from(n),
+            Value::Number(n) => avm2_number_to_json_number(n),
             Value::Bool(b) => JsonValue::from(b),
             Value::String(s) => JsonValue::from(s.to_utf8_lossy().deref()),
             Value::Object(obj) => {
